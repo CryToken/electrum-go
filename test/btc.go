@@ -1,40 +1,59 @@
 package main
 
 import (
+	"context"
+	"flag"
 	"fmt"
 	"log"
+	"os"
+	"os/signal"
 
 	"github.com/crytoken/electrum-go"
 )
 
 func main() {
-
-	client, err := electrum.NewElectrumClient("bitcoin.aranguren.org:50001", "bitcoin")
-	if err != nil {
-		panic(err)
+	endpoint := flag.String("endpoint", "127.0.0.1:50001", "Electrum server host:port")
+	useTLS := flag.Bool("tls", false, "use TLS with certificate verification")
+	network := flag.String("network", string(electrum.BitcoinMainnet), "chain network")
+	flag.Parse()
+	if flag.NArg() == 0 {
+		log.Fatal("provide one or more addresses to monitor")
 	}
 
-	conf, unconf, err := client.GetBalance("bc1pxc3entkl3v09ggcfe9nvcuq720plfu4lf5frm3yw0a39zckuasksl83a2s")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	client, err := electrum.Dial(ctx, *endpoint, electrum.Config{
+		TLS: *useTLS, Network: electrum.Network(*network), Reconnect: true,
+	})
 	if err != nil {
-		panic(err)
+		log.Print(err)
+		return
+	}
+	defer client.Close()
+
+	results, err := client.SubscribeAddresses(ctx, flag.Args()...)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	for _, result := range results {
+		if result.Err != nil {
+			log.Printf("%s: %v", result.Address, result.Err)
+			continue
+		}
+		fmt.Printf("%s initial status: %+v\n", result.Address, result.Status)
 	}
 
-	fmt.Println(conf, unconf)
-
-	tx, err := client.GetTx("625c8570597028fc810538d873371f6a086b7952efb96e458065a78d3ba64f1d", true)
-	if err != nil {
-		log.Fatalln(err)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case event, open := <-client.Updates():
+			if !open {
+				log.Print(client.UpdatesErr())
+				return
+			}
+			fmt.Printf("%s status: %+v (resynced: %t)\n", event.Address, event.Status, event.Resynced)
+		}
 	}
-
-	fmt.Printf("Tx : %+v\n", tx)
-
-	//script, status, err := client.Subscribe("bc1qr35hws365juz5rtlsjtvmulu97957kqvr3zpw3")
-	script, status, err := client.Subscribe("bc1pxc3entkl3v09ggcfe9nvcuq720plfu4lf5frm3yw0a39zckuasksl83a2s")
-
-	if err != nil {
-		log.Fatalln(err)
-	}
-	fmt.Println("Scrpt:", script, "Status:", status)
-	client.ListenForNotification()
-
 }
